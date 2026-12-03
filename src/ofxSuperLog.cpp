@@ -175,6 +175,12 @@ void ofxSuperLog::setFont(ofxFontStash * font, float fontSiz){
 }
 #endif
 
+#ifdef USE_OFX_SLUG
+bool ofxSuperLog::setFont(ofxSlug* renderer, const std::string& fontID, float size){
+	return displayLogger.setFont(renderer, fontID, size);
+}
+#endif
+
 string ofxSuperLog::filterModuleName(const string & module){
 
 	if(module.size() > maxModuleLen) maxModuleLen = module.size();

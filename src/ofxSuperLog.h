@@ -79,6 +79,11 @@ public:
 	#ifdef USE_OFX_FONTSTASH
 	void setFont(ofxFontStash * font, float fontSiz);
 	#endif
+	#ifdef USE_OFX_SLUG
+	// Use a loaded font from the renderer, which must outlive its use by the logger.
+	// Pass nullptr to return to the bitmap font.
+	bool setFont(ofxSlug* renderer, const std::string& fontID, float size = 16.0f);
+	#endif
 
 	void setUseScreenColors(bool u){ displayLogger.setUseColors(u); }
 	void setColorForLogLevel(ofLogLevel l, const ofColor &c){ displayLogger.setColorForLogLevel(l, c); }

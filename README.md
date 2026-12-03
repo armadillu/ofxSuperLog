@@ -23,3 +23,28 @@ when the logger is destroyed. File and console output are therefore asynchronous
 The logger must remain alive until all logging threads have stopped. Output is
 always serialized, so `setSyncronizedLogging` is retained as a compatibility
 no-op. The screen history still uses a mutex to synchronize with drawing.
+
+## Slug text rendering
+
+For desktop OpenGL 3.3 or newer, add `ofxSlug` to your project and define
+`USE_OFX_SLUG` in the project build settings so it applies to the addon sources.
+Use C++20 or newer. Keep an `ofxSlug` instance as an app member and select a
+loaded font after the OpenGL window is ready.
+
+```cpp
+#include "ofxSlug.h"
+#include "ofxSuperLog.h"
+
+// In setup(), with ofxSlug logFonts declared as an app member.
+logFonts.setup();
+if (logFonts.addFont("log", "fonts/SourceCodePro-Regular.ttf")) {
+    ofxSuperLog::getLogger()->setFont(&logFonts, "log", 16.0f);
+}
+```
+
+Press `+` or `-` while the log is expanded to resize it. To switch back to
+bitmap text before releasing the Slug instance or font, call
+`ofxSuperLog::getLogger()->setFont(nullptr, "")`.
+
+The expanded panel batches the visible log rows together. Glyphs that use the
+same atlas share a draw call, including module names and messages in different colors.

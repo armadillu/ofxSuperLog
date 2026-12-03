@@ -17,6 +17,8 @@
 
 #pragma once
 #include "ofMain.h"
+#include <cstdint>
+#include <optional>
 #define DEFAULT_NUM_LOG_LINES 4096
 
 #if defined(__has_include) /*llvm only - query about header files being available or not*/
@@ -29,6 +31,9 @@
 
 #ifdef USE_OFX_FONTSTASH
 	class ofxFontStash;
+#endif
+#ifdef USE_OFX_SLUG
+	class ofxSlug;
 #endif
 
 class ofxSuperLogDisplay: public ofBaseLoggerChannel {
@@ -60,6 +65,9 @@ public:
 	
 	#ifdef USE_OFX_FONTSTASH
 	void setFont(ofxFontStash* f, float fontSize_ = 16.0f);
+	#endif
+	#ifdef USE_OFX_SLUG
+	bool setFont(ofxSlug* renderer, const std::string& fontID, float size = 16.0f);
 	#endif
 
 	void draw(float w, float h); //for manual drawing
@@ -102,6 +110,7 @@ protected:
 
 	bool enabled;
 	bool autoDraw;
+	std::optional<std::uint64_t> lastExpandedDrawFrame;
 	deque<LogLine> logLines;
 
 	float lastW; //manual drawing
@@ -119,8 +128,8 @@ protected:
 	//scroll v
 	bool scrolling = false;
 	float scrollY;
-	float targetScrollY; //the above will lerp to this
-	float maxScrollY;
+	float targetScrollY = 0; //the above will lerp to this
+	float maxScrollY = 0;
 	float prevY = 0, prevY2 = 0;
 	int oldestLineOnScreen;
 	int newestLineOnScreen;
@@ -135,10 +144,21 @@ protected:
 
 	#ifdef USE_OFX_FONTSTASH
 	ofxFontStash * font;
-	float fontSize;
 	#endif
+	#ifdef USE_OFX_SLUG
+	ofxSlug* slugFont = nullptr;
+	std::string slugFontID;
+	void setSlugFontSize(float size);
+	#endif
+	#if defined(USE_OFX_FONTSTASH) || defined(USE_OFX_SLUG)
+	float fontSize = 16.0f;
+	#endif
+	void updateBitmapMetrics();
+	static constexpr float bitmapLineH = 15.0f;
+	static constexpr float bitmapCharW = 8.0f;
+	int bitmapScaleSteps = 10; //each step is 10% of the default size
 	float lineH;
-	float charW = 8; //bitmapfont w
+	float charW = bitmapCharW;
 	size_t maxModuleLen = 8; //len of the longest OF log module
 	
 	bool displayTimes = false;

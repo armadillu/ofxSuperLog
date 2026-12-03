@@ -8,10 +8,14 @@
 #ifdef USE_OFX_FONTSTASH
 	#include "ofxFontStash.h"
 #endif
+#ifdef USE_OFX_SLUG
+	#include "ofxSlug.h"
+#endif
 
 #include <cstdarg>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 ofxSuperLogDisplay::ofxSuperLogDisplay() {
 	enabled = false;
@@ -36,7 +40,7 @@ ofxSuperLogDisplay::ofxSuperLogDisplay() {
 
 	useColors = true;
 	scrollY = 0;
-	lineH = 15;
+	lineH = bitmapLineH;
 	#ifdef USE_OFX_FONTSTASH
 	font = NULL;
 	#endif
@@ -49,13 +53,32 @@ ofxSuperLogDisplay::~ofxSuperLogDisplay() {}
 
 
 void ofxSuperLogDisplay::onKeyPressed(ofKeyEventArgs & k){
-	#ifdef USE_OFX_FONTSTASH
 	if(k.key == '+' || k.key == '-'){
-		if(!isMinimized() && font){
-			setFont(font, fontSize + float(k.key == '+' ? 1.0f : -1.0f));
+		// Track draws so manually rendered logs can also receive these shortcuts.
+		if(minimized || !lastExpandedDrawFrame || ofGetFrameNum() - *lastExpandedDrawFrame > 1) return;
+
+		const int direction = k.key == '+' ? 1 : -1;
+		const float oldLineH = lineH;
+		#ifdef USE_OFX_SLUG
+		if(slugFont){
+			setSlugFontSize(std::max(1.0f, fontSize + direction));
+		}else
+		#endif
+		#ifdef USE_OFX_FONTSTASH
+		if(font){
+			setFont(font, std::max(1.0f, fontSize + direction));
+		}else
+		#endif
+		{
+			bitmapScaleSteps = std::max(5, bitmapScaleSteps + direction);
+			updateBitmapMetrics();
 		}
+		const float lineHeightRatio = lineH / oldLineH;
+		scrollY *= lineHeightRatio;
+		targetScrollY *= lineHeightRatio;
+		inertia *= lineHeightRatio;
+		return;
 	}
-	#endif
 	if (k.key == OF_KEY_DOWN || k.key == OF_KEY_UP) {
 		float speedUp = ofGetKeyPressed(OF_KEY_SHIFT) ? 10.0 : 1.0;
 		float offset = speedUp * ((k.key == OF_KEY_DOWN) ? 2 * lineH : -2 * lineH);
@@ -89,8 +112,11 @@ void ofxSuperLogDisplay::setScrollPosition(float pct){
 
 #ifdef USE_OFX_FONTSTASH
 void ofxSuperLogDisplay::setFont(ofxFontStash* f, float fontSize_){
-	if(!ofIsGLProgrammableRenderer() && ( fontSize != fontSize_ || font == nullptr )){
+	if(!ofIsGLProgrammableRenderer() && f && (font != f || fontSize != fontSize_)){
 		font = f;
+		#ifdef USE_OFX_SLUG
+		slugFont = nullptr;
+		#endif
 		fontSize = fontSize_;
 		ofRectangle r = font->getBBox("MMMMMMMMMM", fontSize, 0, 0);
 		lineH = r.height * 1.4; //find line height with "M" char
@@ -106,6 +132,43 @@ void ofxSuperLogDisplay::setFont(ofxFontStash* f, float fontSize_){
 	}
 }
 #endif
+
+#ifdef USE_OFX_SLUG
+bool ofxSuperLogDisplay::setFont(ofxSlug* renderer, const std::string& fontID, float size){
+	if(!renderer){
+		if(slugFont){
+			slugFont = nullptr;
+			updateBitmapMetrics();
+		}
+		return true;
+	}
+	if(!ofIsGLProgrammableRenderer() || !renderer->isFontLoaded(fontID) || !std::isfinite(size) || size <= 0.0f){
+		ofLogError("ofxSuperLogDisplay") << "Slug requires a loaded font, a positive size, and the programmable renderer.";
+		return false;
+	}
+
+	slugFont = renderer;
+	slugFontID = fontID;
+	#ifdef USE_OFX_FONTSTASH
+	font = nullptr;
+	#endif
+	setSlugFontSize(size);
+	return true;
+}
+
+void ofxSuperLogDisplay::setSlugFontSize(float size){
+	fontSize = size;
+	const ofxSlug::Style style(slugFontID, fontSize);
+	charW = slugFont->parseText("M", style).front().advance;
+	lineH = fontSize * 1.2f;
+}
+#endif
+
+void ofxSuperLogDisplay::updateBitmapMetrics(){
+	const float bitmapScale = bitmapScaleSteps / 10.0f;
+	lineH = bitmapLineH * bitmapScale;
+	charW = bitmapCharW * bitmapScale;
+}
 
 void ofxSuperLogDisplay::setMaxNumLogLines(int maxNumLogLines) {
 	ofScopedLock lock(mutex);
@@ -125,6 +188,7 @@ void ofxSuperLogDisplay::setEnabled(bool enabled) {
 			ofAddListener(ofEvents().draw, this, &ofxSuperLogDisplay::draw, OF_EVENT_ORDER_AFTER_APP + 10);
 		}
 	} else {
+		lastExpandedDrawFrame.reset();
 		ofRemoveListener(ofEvents().mousePressed, this, &ofxSuperLogDisplay::mousePressed, OF_EVENT_ORDER_BEFORE_APP);
 		ofRemoveListener(ofEvents().mouseDragged, this, &ofxSuperLogDisplay::mouseDragged, OF_EVENT_ORDER_BEFORE_APP);
 		ofRemoveListener(ofEvents().mouseReleased, this, &ofxSuperLogDisplay::mouseReleased, OF_EVENT_ORDER_BEFORE_APP);
@@ -203,6 +267,7 @@ void ofxSuperLogDisplay::draw(float screenW, float screenH) {
 	size_t displayMaxModuleLen;
 	size_t historySize;
 	size_t firstCopiedIndex = 0;
+	const float bottomOverscan = std::max(20.0f, lineH);
 
 	mutex.lock();
 	historySize = logLines.size();
@@ -210,7 +275,7 @@ void ofxSuperLogDisplay::draw(float screenW, float screenH) {
 	if (!minimized && historySize && lineH > 0) {
 		// Calculate scrolling against the complete history, then copy only the
 		// viewport plus one boundary line used for the scrollbar.
-		maxScrollY = lineH * historySize - screenH;
+		maxScrollY = std::max(0.0f, lineH * historySize - screenH);
 		if(!scrolling){
 			float filter = 0.85f;
 			if(targetScrollY < -maxScrollY){
@@ -226,10 +291,9 @@ void ofxSuperLogDisplay::draw(float screenW, float screenH) {
 		}
 		scrollY = ofLerp(scrollY, targetScrollY, 0.33);
 
-		// pos counts backward from the newest entry. The 25px margin covers
-		// both bitmap and FontStash baselines and the existing 20px overscan.
+		// pos counts backward from the newest entry. Include the bitmap baseline offset.
 		const double lastPos = static_cast<double>(historySize - 1);
-		const double firstPos = std::max(0.0, std::floor((-scrollY - 25.0) / lineH));
+		const double firstPos = std::max(0.0, std::floor((-scrollY - bottomOverscan - 5.0) / lineH));
 		const double endPos = std::max(0.0, std::min(lastPos, std::ceil((static_cast<double>(screenH) - scrollY) / lineH)));
 		if (firstPos <= endPos && firstPos <= lastPos && endPos >= 0) {
 			const size_t newestPos = static_cast<size_t>(firstPos);
@@ -254,6 +318,7 @@ void ofxSuperLogDisplay::draw(float screenW, float screenH) {
 		ofDrawBitmapString("+ [ Log ] ", minimizedRect.x + 10, minimizedRect.getBottom() - 4);
 	} else {
 
+		lastExpandedDrawFrame = ofGetFrameNum();
 		dragSpeed *= 0.6;
 
 
@@ -261,77 +326,121 @@ void ofxSuperLogDisplay::draw(float screenW, float screenH) {
 
 		ofDrawRectangle(x, 0, ceil(1 + screenW * widthPct), screenH);
 
-		if(!useColors) ofSetColor(200);
+		const ofColor defaultTextColor(200);
 		int pos = static_cast<int>(historySize - firstCopiedIndex - linesCopy.size());
 
-		#ifdef USE_OFX_FONTSTASH
-		if(font) font->beginBatch();
+		bool drawBitmap = true;
+		#ifdef USE_OFX_SLUG
+		drawBitmap = !slugFont;
+		ofxSlug::Style slugStyle(slugFontID, fontSize);
+		const float slugTabWidth = slugFont
+			? slugFont->parseText(" ", slugStyle).front().advance * std::max(1, slugFont->tabWidth)
+			: 0.0f;
+		std::vector<ofxSlug::PositionedLine> slugLines;
+		if(slugFont) slugLines.reserve(linesCopy.size() * 2);
 		#endif
-
-		float yy;
-		bool drawn = false;
-		float postModuleX = int((displayMaxModuleLen + 2.7) * charW); //
-		const string separator = ":";
-
-		for(int i = linesCopy.size() - 1; i >= 0; i--) {
-			string time = string(displayTimes ? (linesCopy[i].timeOfLog + " - ") : "");
-			#ifdef USE_OFX_FONTSTASH
-			if(font){
-				yy = screenH - pos * lineH - scrollY;
-				if(yy < 0){
-					newestLineOnScreen = static_cast<int>(firstCopiedIndex + i);
-					break;
-				}
-				if(yy < screenH + 20){
-					if(!drawn){
-						oldestLineOnScreen = static_cast<int>(firstCopiedIndex + i);
-						drawn = true;
-					}
-					if(linesCopy[i].module.size()){
-						if(useColors) ofSetColor(getColorForModule(linesCopy[i].moduleClean));
-						int off = charW * (displayMaxModuleLen - linesCopy[i].module.size());
-						font->drawBatch(linesCopy[i].module + separator, fontSize, x + off + 22, yy - 5);
-					}
-					if(useColors) ofSetColor(logColors[linesCopy[i].level]);
-					font->drawBatch(time + linesCopy[i].line, fontSize, x + 16 + postModuleX, yy - 5);
-				}
-			}else
-			#endif
-			{
-				yy = screenH - pos * lineH - 5 - scrollY;
-				if(yy < 0){
-					newestLineOnScreen = static_cast<int>(firstCopiedIndex + i);
-					break;
-				}
-				if(yy < screenH + 20 ){
-					if(!drawn){
-						oldestLineOnScreen = static_cast<int>(firstCopiedIndex + i);
-						drawn = true;
-					}
-					if(linesCopy[i].module.size()){
-						if(useColors) ofSetColor(getColorForModule(linesCopy[i].moduleClean));
-						int off = charW * (displayMaxModuleLen - linesCopy[i].module.size());
-						ofDrawBitmapString(linesCopy[i].module + separator, x + off + 20, yy );
-					}
-					if(useColors) ofSetColor(logColors[linesCopy[i].level]);
-					ofDrawBitmapString(separator + time + linesCopy[i].line, x + 20 + postModuleX, yy);
-				}
+		#ifdef USE_OFX_FONTSTASH
+		drawBitmap = drawBitmap && !font;
+		std::vector<ofxFontStash::PositionedLine> fontStashLines;
+		if(font) fontStashLines.reserve(linesCopy.size() * 2);
+		#endif
+		const auto flushText = [&](){
+			#ifdef USE_OFX_SLUG
+			if(slugFont && !slugLines.empty()){
+				slugFont->drawPositionedLines(slugLines);
+				slugLines.clear();
 			}
-			pos++;
+			#endif
+			#ifdef USE_OFX_FONTSTASH
+			if(font && !fontStashLines.empty()){
+				font->drawPositionedLines(fontStashLines, fontSize);
+				fontStashLines.clear();
+			}
+			#endif
+		};
+		const float bitmapScale = bitmapScaleSteps / 10.0f;
+		const auto bitmapMode = ofGetStyle().drawBitmapMode;
+		const bool scaleBitmap = drawBitmap && bitmapScale != 1.0f;
+		if(scaleBitmap){
+			ofSetDrawBitmapMode(OF_BITMAPMODE_MODEL);
+			ofPushMatrix();
+			ofScale(bitmapScale, bitmapScale);
 		}
 
-		#ifdef USE_OFX_FONTSTASH
-		if(font)font->endBatch();
-		#endif
+		const auto drawText = [&](string text, float x, float y, const ofColor& color, bool inLogRows){
+			#ifdef USE_OFX_SLUG
+			if(slugFont){
+				slugStyle.color = color;
+				// Keep log indentation and tab stops when laying out each text run.
+				slugLines.push_back({x, y, slugFont->parseText(text, slugStyle)});
+				float width = 0;
+				for(auto& item : slugLines.back().items){
+					if(item.text == "\t" && slugTabWidth > 0.0f){
+						const float nextTab = (std::floor(width / slugTabWidth + 0.0001f) + 1.0f) * slugTabWidth;
+						item.advance = nextTab - width;
+					}
+					width += item.advance;
+				}
+				return;
+			}
+			#endif
+			#ifdef USE_OFX_FONTSTASH
+			if(font){
+				fontStashLines.push_back({x, y, std::move(text), color});
+				return;
+			}
+			#endif
+			const float scale = inLogRows ? bitmapScale : 1.0f;
+			ofSetColor(color);
+			ofDrawBitmapString(text, x / scale, y / scale);
+		};
+
+		bool drawn = false;
+		const float postModuleX = int((displayMaxModuleLen + 2.7) * charW);
+		const float moduleX = x + (drawBitmap ? 20 : 22);
+		const float messageX = x + (drawBitmap ? 20 : 16) + postModuleX;
+		const string messagePrefix = drawBitmap ? ":" : "";
+
+		for(int i = static_cast<int>(linesCopy.size()) - 1; i >= 0; --i, ++pos){
+			const float rowY = screenH - pos * lineH - scrollY;
+			const float baseline = rowY - 5.0f;
+			const float cullY = drawBitmap ? baseline : rowY;
+			if(cullY < 0){
+				newestLineOnScreen = static_cast<int>(firstCopiedIndex + i);
+				break;
+			}
+			if(cullY >= screenH + bottomOverscan) continue;
+
+			if(!drawn){
+				oldestLineOnScreen = static_cast<int>(firstCopiedIndex + i);
+				drawn = true;
+			}
+			const auto& line = linesCopy[i];
+			if(!line.module.empty()){
+				const ofColor& moduleColor = useColors ? getColorForModule(line.moduleClean) : defaultTextColor;
+				const int offset = charW * (displayMaxModuleLen - line.module.size());
+				drawText(line.module + ":", moduleX + offset, baseline, moduleColor, true);
+			}
+			const ofColor& messageColor = useColors ? logColors[line.level] : defaultTextColor;
+			const string time = displayTimes ? line.timeOfLog + " - " : "";
+			drawText(messagePrefix + time + line.line, messageX, baseline, messageColor, true);
+		}
+
+		// Submit the rows before painting the scrollbar and its rotated help text.
+		flushText();
+		if(scaleBitmap){
+			ofPopMatrix();
+			ofSetDrawBitmapMode(bitmapMode);
+		}
 
 		ofSetColor(44, 255);
 		int sepBarW = 20;
 		float pad = 4.0;
 		ofDrawRectangle(x, 0, sepBarW, screenH);
 		ofSetColor(255);
-		yy = ofGetHeight()/2;
-		ofDrawLine(x + 8, yy - 10, x+8, yy+10);
-		ofDrawLine(x+12, yy - 10, x+12, yy+10);
+		const float handleY = ofGetHeight()/2;
+		ofDrawLine(x + 8, handleY - 10, x+8, handleY+10);
+		ofDrawLine(x+12, handleY - 10, x+12, handleY+10);
 		ofDrawBitmapString("x", screenW - screenW * widthPct + 6, screenH - 5);
 		ofSetColor(0,0,0);
 		float y1 = ofMap(oldestLineOnScreen, 1, historySize, pad, screenH, true);
@@ -341,24 +450,11 @@ void ofxSuperLogDisplay::draw(float screenW, float screenH) {
 		ofPushMatrix();
 		ofTranslate(x, screenH - 18);
 		ofRotateDeg(-90, 0, 0, 1);
-		string helpMsg = "'t' to show log times  'c' to clear log.";
-		#ifdef USE_OFX_FONTSTASH
-		if(font){
-			ofSetColor(0);
-			font->draw(helpMsg, fontSize, 0, 15);
-			ofSetColor(255);
-			font->draw(helpMsg, fontSize, 1, 14);
-		}else
-		#endif
-		{
-			ofDrawBitmapMode m = ofGetStyle().drawBitmapMode;
-			ofSetDrawBitmapMode(OF_BITMAPMODE_MODEL);
-			ofSetColor(0);
-			ofDrawBitmapString(helpMsg, 0, 15);
-			ofSetColor(255);
-			ofDrawBitmapString(helpMsg, 1, 14);
-			ofSetDrawBitmapMode(m);
-		}
+		const string helpMsg = "'t' times  'c' clear  '+/-' font size";
+		if(drawBitmap) ofSetDrawBitmapMode(OF_BITMAPMODE_MODEL);
+		drawText(helpMsg, 0, 15, ofColor::black, false);
+		drawText(helpMsg, 1, 14, ofColor::white, false);
+		flushText();
 		ofPopMatrix();
 	}
 	ofPopStyle();
@@ -431,6 +527,7 @@ bool ofxSuperLogDisplay::mouseReleased(ofMouseEventArgs &e) {
 		if(e.y > lastH - 20) {
 			if(ABS(e.x - (lastW * (1.0f - widthPct))) < 20) {
 				minimized = true;
+				lastExpandedDrawFrame.reset();
 				doingStuff = true;
 			}
 		}
@@ -446,6 +543,7 @@ bool ofxSuperLogDisplay::mouseReleased(ofMouseEventArgs &e) {
 
 void ofxSuperLogDisplay::setMinimized(bool minimized) {
 	this->minimized  = minimized;
+	if(minimized) lastExpandedDrawFrame.reset();
 	inertia = 0;
 	scrolling = false;
 	scrollY = targetScrollY = 0;
